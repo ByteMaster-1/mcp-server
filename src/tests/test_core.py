@@ -1,7 +1,10 @@
+import time
+
 import pytest
 
 from mcp_server.core import (
     CLIENT_CAPABILITIES_KEY,
+    DEFAULT_TOOL_TIMEOUT,
     HANDSHAKE_VERSIONS,
     PROTOCOL_VERSION_KEY,
     SERVER_INFO_KEY,
@@ -25,9 +28,9 @@ INITIALIZE = {
 ENVELOPE = {PROTOCOL_VERSION_KEY: "2026-07-28", CLIENT_CAPABILITIES_KEY: {}}
 
 
-def initialized():
+def initialized(tool_timeout: float = DEFAULT_TOOL_TIMEOUT):
     """A dispatcher plus a session that has finished the initialize handshake."""
-    dispatch = Dispatcher()
+    dispatch = Dispatcher(tool_timeout=tool_timeout)
     session = Session()
     dispatch.handle_request(INITIALIZE, session)
     return dispatch, session
@@ -215,6 +218,34 @@ def test_tool_crash_is_a_tool_error():
     response = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}), session)
     assert response["result"]["isError"] is True
     assert "boom" in response["result"]["content"][0]["text"]
+
+
+def test_slow_tool_times_out():
+    dispatch, session = initialized(tool_timeout=0.1)
+
+    def slow_tool(args):
+        time.sleep(0.2)  # longer than the 0.1s timeout
+        return "done"
+
+    dispatch.registered_tools["add"]["handler"] = slow_tool
+    response = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}), session)
+    assert response["result"]["isError"] is True
+    assert "timed out" in response["result"]["content"][0]["text"]
+
+
+def test_tool_raising_timeout_error_is_a_failure_not_our_timeout():
+    # e.g. the tool's own network call timed out: report the tool's error, not ours
+    dispatch, session = initialized()
+
+    def tool_with_own_timeout(args):
+        raise TimeoutError("upstream API took too long")
+
+    dispatch.registered_tools["add"]["handler"] = tool_with_own_timeout
+    response = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}), session)
+    text = response["result"]["content"][0]["text"]
+    assert response["result"]["isError"] is True
+    assert "upstream API took too long" in text
+    assert "timed out after" not in text
 
 
 def test_tools_list():

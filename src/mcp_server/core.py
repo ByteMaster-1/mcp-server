@@ -1,4 +1,5 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from pydantic import ValidationError
 
@@ -7,6 +8,9 @@ from .tools import build_tools
 logger = logging.getLogger(__name__)
 
 SERVER_INFO = {"name": "my-mcp-server", "version": "1.0.0"}
+
+# --- Tool limits ---
+DEFAULT_TOOL_TIMEOUT = 30.0  # seconds a tool may run before we answer with an error
 
 # --- Protocol versions ---
 # Handshake era: the client must call `initialize` first, and the version agreed
@@ -111,9 +115,13 @@ class Dispatcher:
     It takes a JSON message plus that connection's Session, and returns the
     JSON response (or None when no response should be sent)."""
 
-    def __init__(self):
+    def __init__(self, tool_timeout: float = DEFAULT_TOOL_TIMEOUT):
         # Each Dispatcher gets its own copy, so changing one never affects another
         self.registered_tools = build_tools()
+        self.tool_timeout = tool_timeout
+        # Tools run on these worker threads so we can stop *waiting* for a slow one.
+        # (A Python thread can't be killed: a timed-out tool keeps running until it ends.)
+        self.executor = ThreadPoolExecutor(thread_name_prefix="tool")
 
     def handle_request(self, message, session: Session) -> dict | None:
         if not isinstance(message, dict):
@@ -285,8 +293,18 @@ class Dispatcher:
             )
             return tool_result(f"Invalid arguments for '{name}': {problems}", is_error=True)
 
+        future = self.executor.submit(tool["handler"], args)
+        # wait() only waits; it never raises the tool's own errors. That keeps "too slow"
+        # apart from "the tool raised TimeoutError itself" (that's a normal failure below).
+        done, _ = wait([future], timeout=self.tool_timeout)
+        if not done:
+            future.cancel()  # only helps if it hadn't started yet; a running tool can't be stopped
+            logger.warning("Tool %r timed out after %ss", name, self.tool_timeout)
+            return tool_result(f"Tool '{name}' timed out after {self.tool_timeout}s", is_error=True)
+
         try:
-            answer = tool["handler"](args)
+            # The tool has finished: result() returns its answer, or re-raises its exception here
+            answer = future.result()
         except Exception as e:
             logger.exception("Tool %r failed", name)
             return tool_result(f"Tool '{name}' failed: {e}", is_error=True)
