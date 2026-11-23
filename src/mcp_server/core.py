@@ -1,6 +1,8 @@
 import logging
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
+
+from .tools import build_tools
 
 logger = logging.getLogger(__name__)
 
@@ -34,19 +36,6 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 UNSUPPORTED_PROTOCOL_VERSION = -32022  # MCP-specific, added in 2026-07-28
-
-
-# --- Tools ---
-class AddArguments(BaseModel):
-    # strict: "5" is not an integer. Without it Pydantic would quietly convert it.
-    model_config = ConfigDict(strict=True)
-
-    a: int = Field(description="First number")
-    b: int = Field(description="Second number")
-
-
-def tool_add(args: AddArguments) -> str:
-    return str(args.a + args.b)
 
 
 # --- Helpers ---
@@ -123,13 +112,8 @@ class Dispatcher:
     JSON response (or None when no response should be sent)."""
 
     def __init__(self):
-        self.registered_tools = {
-            "add": {
-                "description": "Add two integers together.",
-                "input_model": AddArguments,
-                "handler": tool_add,
-            }
-        }
+        # Each Dispatcher gets its own copy, so changing one never affects another
+        self.registered_tools = build_tools()
 
     def handle_request(self, message, session: Session) -> dict | None:
         if not isinstance(message, dict):
