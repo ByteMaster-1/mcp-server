@@ -2,15 +2,14 @@ import time
 
 import pytest
 
-from mcp_server.core import (
+from mcp_server.config import DEFAULT_TOOL_TIMEOUT
+from mcp_server.core import Dispatcher, Session
+from mcp_server.protocol import (
     CLIENT_CAPABILITIES_KEY,
-    DEFAULT_TOOL_TIMEOUT,
     HANDSHAKE_VERSIONS,
     PROTOCOL_VERSION_KEY,
     SERVER_INFO_KEY,
     STATELESS,
-    Dispatcher,
-    Session,
 )
 
 INITIALIZE = {

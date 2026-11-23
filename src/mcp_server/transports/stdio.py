@@ -2,7 +2,8 @@ import json
 import logging
 import sys
 
-from ..core import PARSE_ERROR, Dispatcher, Session, error_response
+from ..core import Dispatcher, Session, error_response
+from ..protocol import PARSE_ERROR
 
 
 def send(response: dict) -> None:

@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
-from ..core import PARSE_ERROR, Dispatcher, Session, error_response
+from ..config import HOST, SSE_PING_SECONDS, SSE_PORT
+from ..core import Dispatcher, Session, error_response
+from ..protocol import PARSE_ERROR
 from .security import LOCAL_ORIGIN_REGEX, check_host_and_origin
 
 logging.basicConfig(level=logging.INFO)
@@ -60,12 +62,12 @@ async def sse_endpoint(request: Request):
             # 2. Keep the stream open
             while True:
                 # Production Fix 3: The Ping Loop!
-                # We use wait_for to wait up to 15 seconds for a message
+                # We use wait_for to wait up to SSE_PING_SECONDS for a message
                 try:
-                    response_dict = await asyncio.wait_for(session.queue.get(), timeout=15.0)
+                    response_dict = await asyncio.wait_for(session.queue.get(), timeout=SSE_PING_SECONDS)
                     yield {"event": "message", "data": json.dumps(response_dict)}
                 except TimeoutError:
-                    # If 15 seconds pass and the queue is empty, we yield a ping event!
+                    # If SSE_PING_SECONDS pass and the queue is empty, we yield a ping event!
                     # This keeps firewalls from killing our idle connection.
                     yield {
                         "comment": "ping"  # SSE treats this as a comment, client ignores it, network stays alive!
@@ -117,4 +119,4 @@ async def process_message(session: SseSession, message) -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host=HOST, port=SSE_PORT)

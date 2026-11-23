@@ -3,43 +3,26 @@ from concurrent.futures import ThreadPoolExecutor, wait
 
 from pydantic import ValidationError
 
+from .config import DEFAULT_TOOL_TIMEOUT, SERVER_INFO
+from .protocol import (
+    CLIENT_CAPABILITIES_KEY,
+    HANDSHAKE,
+    HANDSHAKE_METHODS,
+    HANDSHAKE_VERSIONS,
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    PROTOCOL_VERSION_KEY,
+    SERVER_INFO_KEY,
+    STATELESS,
+    STATELESS_METHODS,
+    STATELESS_VERSIONS,
+    UNSUPPORTED_PROTOCOL_VERSION,
+)
 from .tools import build_tools
 
 logger = logging.getLogger(__name__)
-
-SERVER_INFO = {"name": "my-mcp-server", "version": "1.0.0"}
-
-# --- Tool limits ---
-DEFAULT_TOOL_TIMEOUT = 30.0  # seconds a tool may run before we answer with an error
-
-# --- Protocol versions ---
-# Handshake era: the client must call `initialize` first, and the version agreed
-# there holds for the whole session.
-HANDSHAKE_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
-# Stateless era (2026-07-28): no handshake. Every request carries its own protocol
-# version and client capabilities in `params._meta`, and `server/discover`
-# replaces `initialize` for asking what the server supports.
-STATELESS_VERSIONS = ["2026-07-28"]
-
-# Reserved `_meta` keys used by the 2026-07-28 per-request envelope
-PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
-CLIENT_CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities"
-SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
-
-# Which methods exist in which era
-HANDSHAKE_METHODS = {"initialize", "ping", "tools/list", "tools/call"}
-STATELESS_METHODS = {"server/discover", "tools/list", "tools/call"}
-
-HANDSHAKE = "handshake"
-STATELESS = "stateless"
-
-# --- JSON-RPC error codes ---
-PARSE_ERROR = -32700
-INVALID_REQUEST = -32600
-METHOD_NOT_FOUND = -32601
-INVALID_PARAMS = -32602
-INTERNAL_ERROR = -32603
-UNSUPPORTED_PROTOCOL_VERSION = -32022  # MCP-specific, added in 2026-07-28
 
 
 # --- Helpers ---

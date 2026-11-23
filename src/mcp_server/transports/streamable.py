@@ -7,20 +7,18 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from ..core import (
+from ..config import HOST, KEEPALIVE_SECONDS, STREAMABLE_PORT
+from ..core import Dispatcher, Session, error_response, is_stateless_request
+from ..protocol import (
+    ERROR_HTTP_STATUS,
     HANDSHAKE_VERSIONS,
-    INVALID_PARAMS,
+    HEADER_MISMATCH,
     INVALID_REQUEST,
-    METHOD_NOT_FOUND,
     PARSE_ERROR,
     PROTOCOL_VERSION_KEY,
     STATELESS,
     STATELESS_VERSIONS,
     UNSUPPORTED_PROTOCOL_VERSION,
-    Dispatcher,
-    Session,
-    error_response,
-    is_stateless_request,
 )
 from .security import LOCAL_ORIGIN_REGEX, check_host_and_origin
 
@@ -37,19 +35,6 @@ app.add_middleware(
     # Browsers hide response headers from page scripts unless they're listed here
     expose_headers=["Mcp-Session-Id"],
 )
-
-KEEPALIVE_SECONDS = 15.0
-HEADER_MISMATCH = -32020  # 2026-07-28: an Mcp-* header disagrees with the JSON body
-
-# 2026-07-28 wants real HTTP status codes for these errors, not just 200
-ERROR_HTTP_STATUS = {
-    PARSE_ERROR: 400,
-    INVALID_REQUEST: 400,
-    INVALID_PARAMS: 400,
-    HEADER_MISMATCH: 400,
-    UNSUPPORTED_PROTOCOL_VERSION: 400,
-    METHOD_NOT_FOUND: 404,
-}
 
 # Handshake-era sessions, keyed by the Mcp-Session-Id we hand out on initialize
 sessions: dict[str, Session] = {}
@@ -187,5 +172,4 @@ async def keepalive_then_result(task):
 if __name__ == "__main__":
     import uvicorn
 
-    # We run this on a different port (8001) so you can run it side-by-side with SSE (8000)
-    uvicorn.run(app, host="127.0.0.1", port=8001)
+    uvicorn.run(app, host=HOST, port=STREAMABLE_PORT)

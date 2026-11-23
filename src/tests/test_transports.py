@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from mcp_server.core import CLIENT_CAPABILITIES_KEY, PROTOCOL_VERSION_KEY
+from mcp_server.protocol import CLIENT_CAPABILITIES_KEY, PROTOCOL_VERSION_KEY
 from mcp_server.transports import sse, streamable
 
 SRC = Path(__file__).resolve().parents[1]
