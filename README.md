@@ -62,6 +62,30 @@ python -m mcp_server.transports.sse
 python -m mcp_server.transports.streamable
 ```
 
+## Configuration
+
+Settings live in `src/mcp_server/config.py`. Each one can be overridden with an environment variable, read once at startup:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_TOOL_TIMEOUT` | `30` | Seconds a tool may run before the client gets an `isError` result |
+| `MCP_HOST` | `127.0.0.1` | Address the HTTP transports listen on |
+| `MCP_SSE_PORT` | `8000` | Port for HTTP+SSE |
+| `MCP_STREAMABLE_PORT` | `8001` | Port for Streamable HTTP |
+| `MCP_SSE_PING_SECONDS` | `15` | How often an idle SSE stream sends a ping |
+| `MCP_KEEPALIVE_SECONDS` | `15` | How often a slow Streamable response sends a keep-alive space |
+
+A bad value (for example `MCP_TOOL_TIMEOUT=abc`) stops the server at startup with a message naming the variable.
+
+```bash
+# bash / macOS
+MCP_TOOL_TIMEOUT=60 python -m mcp_server.transports.streamable
+```
+```powershell
+# Windows PowerShell
+$env:MCP_TOOL_TIMEOUT = "60"; python -m mcp_server.transports.streamable
+```
+
 ## Testing with the MCP Inspector
 To test the web transports interactively, run the official MCP Inspector from the `src/` directory:
 ```bash
