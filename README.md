@@ -64,7 +64,13 @@ python -m mcp_server.transports.streamable
 
 ## Configuration
 
-Settings live in `src/mcp_server/config.py`. Each one can be overridden with an environment variable, read once at startup:
+Settings and their defaults live in the `Settings` class in `src/mcp_server/config.py` (built on `pydantic-settings`). Override any of them, from highest priority to lowest:
+
+1. **An environment variable**, e.g. `MCP_TOOL_TIMEOUT=60`
+2. **A `.env` file in the repo root.** Copy `.env.example` to `.env` and edit it. `.env` is ignored by git, so it's the place for your own values and, later, secrets.
+3. **The default** in `config.py`, used when neither of the above sets it
+
+Values are read once, at startup:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -75,7 +81,9 @@ Settings live in `src/mcp_server/config.py`. Each one can be overridden with an 
 | `MCP_SSE_PING_SECONDS` | `15` | How often an idle SSE stream sends a ping |
 | `MCP_KEEPALIVE_SECONDS` | `15` | How often a slow Streamable response sends a keep-alive space |
 
-A bad value (for example `MCP_TOOL_TIMEOUT=abc`) stops the server at startup with a message naming the variable.
+A bad value (for example `MCP_TOOL_TIMEOUT=abc`, a timeout of `0`, or a port above `65535`) stops the server at startup with a message naming the setting.
+
+The JSON-RPC and MCP values in `src/mcp_server/protocol.py` (error codes, protocol versions) are fixed by the spec and are deliberately not configurable.
 
 ```bash
 # bash / macOS

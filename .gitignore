@@ -5,5 +5,8 @@ __pycache__/
 # Ignore virtual environments
 .venv/
 
+# Local settings and secrets (.env.example is the committed template)
+.env
+
 # Ignore the project plan markdown
 CONTEXT.MD
