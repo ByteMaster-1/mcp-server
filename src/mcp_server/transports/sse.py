@@ -107,9 +107,9 @@ async def messages_endpoint(request: Request, background_tasks: BackgroundTasks,
 
 
 async def process_message(session: SseSession, message) -> None:
-    # Run on a worker thread: a slow tool must not freeze the event loop
-    # (and with it every other client and every ping).
-    response_dict = await asyncio.to_thread(dispatcher.handle_request, message, session.state)
+    # Waiting for a slow tool here doesn't freeze the event loop: other clients
+    # and pings carry on while we're paused at this await.
+    response_dict = await dispatcher.handle_request(message, session.state)
 
     # Notifications (like notifications/initialized) get no reply
     if response_dict is not None:

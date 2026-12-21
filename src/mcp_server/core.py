@@ -1,6 +1,8 @@
+import asyncio
+import inspect
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import ValidationError
 
@@ -97,7 +99,10 @@ class Session:
 class Dispatcher:
     """The transport-agnostic core. It doesn't know about stdio or HTTP.
     It takes a JSON message plus that connection's Session, and returns the
-    JSON response (or None when no response should be sent)."""
+    JSON response (or None when no response should be sent).
+
+    It runs on the event loop, so nothing here may block: everything is quick
+    except the tools, and those are awaited (see start_tool)."""
 
     def __init__(
         self,
@@ -111,12 +116,12 @@ class Dispatcher:
         # One slot per tool that is *really* running, timed-out ones included.
         # Bounded: releasing more slots than we acquired raises instead of silently growing the limit.
         self.tool_slots = threading.BoundedSemaphore(max_concurrent_tools)
-        # Tools run on these worker threads so we can stop *waiting* for a slow one.
+        # Normal (`def`) tools run on these worker threads, so they can't freeze the event loop.
         # (A Python thread can't be killed: a timed-out tool keeps running until it ends.)
         # As many threads as slots, so an accepted call never queues inside the pool.
         self.executor = ThreadPoolExecutor(max_workers=max_concurrent_tools, thread_name_prefix="tool")
 
-    def handle_request(self, message, session: Session) -> dict | None:
+    async def handle_request(self, message, session: Session) -> dict | None:
         if not isinstance(message, dict):
             # JSON-RPC batches (arrays) were removed from MCP in 2025-06-18
             return error_response(None, INVALID_REQUEST, "Invalid Request: expected a single JSON object")
@@ -135,7 +140,7 @@ class Dispatcher:
             return error_response(None, INVALID_REQUEST, "Invalid Request: id must be a string or an integer")
 
         try:
-            result = self.route(message, session)
+            result = await self.route(message, session)
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
         except RequestError as e:
             return error_response(request_id, e.code, e.message, e.data)
@@ -155,7 +160,7 @@ class Dispatcher:
         else:
             logger.debug("Ignoring notification %r", method)
 
-    def route(self, message: dict, session: Session) -> dict:
+    async def route(self, message: dict, session: Session) -> dict:
         method = message.get("method")
         params = message.get("params")
         if message.get("jsonrpc") != "2.0" or not isinstance(method, str):
@@ -170,11 +175,11 @@ class Dispatcher:
             session.era = STATELESS if is_stateless_request(message) else HANDSHAKE
 
         if session.era == STATELESS:
-            return self.handle_stateless(method, params)
-        return self.handle_handshake(message, method, params, session)
+            return await self.handle_stateless(method, params)
+        return await self.handle_handshake(message, method, params, session)
 
     # 1. Handshake era (2024-11-05 ... 2025-11-25)
-    def handle_handshake(self, message: dict, method: str, params: dict, session: Session) -> dict:
+    async def handle_handshake(self, message: dict, method: str, params: dict, session: Session) -> dict:
         if is_stateless_request(message):
             raise RequestError(
                 INVALID_REQUEST,
@@ -194,7 +199,7 @@ class Dispatcher:
             raise RequestError(INVALID_REQUEST, "Server not initialized: send 'initialize' first")
         if method == "tools/list":
             return self.list_tools()
-        return self.call_tool(params)
+        return await self.call_tool(params)
 
     def initialize(self, params: dict, session: Session) -> dict:
         if session.protocol_version is not None:
@@ -222,7 +227,7 @@ class Dispatcher:
         }
 
     # 2. Stateless era (2026-07-28)
-    def handle_stateless(self, method: str, params: dict) -> dict:
+    async def handle_stateless(self, method: str, params: dict) -> dict:
         if method == "initialize":
             raise RequestError(
                 UNSUPPORTED_PROTOCOL_VERSION,
@@ -238,7 +243,7 @@ class Dispatcher:
         elif method == "tools/list":
             result = self.list_tools()
         else:
-            result = self.call_tool(params)
+            result = await self.call_tool(params)
 
         if method in ("server/discover", "tools/list"):
             # These results are cacheable in 2026-07-28. 0 ms + private = "don't cache".
@@ -263,7 +268,7 @@ class Dispatcher:
             ]
         }
 
-    def call_tool(self, params: dict) -> dict:
+    async def call_tool(self, params: dict) -> dict:
         name = params.get("name")
         arguments = params.get("arguments")
         if arguments is None:
@@ -295,35 +300,47 @@ class Dispatcher:
                 is_error=True,
             )
 
-        def run_and_release():
-            # The slot is given back on the worker thread, when the tool *really* ends,
-            # even long after a timeout. Releasing here (not in add_done_callback) means it
-            # is free before the caller sees the result, so back-to-back calls never see "busy".
-            try:
-                return tool["handler"](args)
-            finally:
-                self.tool_slots.release()
-
         try:
-            future = self.executor.submit(run_and_release)
+            work = self.start_tool(tool["handler"], args)
         except Exception:
-            self.tool_slots.release()  # never started, so run_and_release can't release it
+            self.tool_slots.release()  # never started, so nothing else will release it
             raise
-        # wait() only waits; it never raises the tool's own errors. That keeps "too slow"
+        # asyncio.wait() only waits; it never raises the tool's own errors. That keeps "too slow"
         # apart from "the tool raised TimeoutError itself" (that's a normal failure below).
-        done, _ = wait([future], timeout=self.tool_timeout)
+        try:
+            done, _ = await asyncio.wait([work], timeout=self.tool_timeout)
+        finally:
+            # No effect if the tool has finished. Otherwise an async tool really stops here (at
+            # its next await), but a tool on a thread runs on: we only stop listening to it.
+            work.cancel()
         if not done:
-            # cancel() only succeeds if the tool never started (a running one can't be stopped).
-            # Then run_and_release never runs either, so the slot is ours to give back.
-            if future.cancel():
-                self.tool_slots.release()
             logger.warning("Tool %r timed out after %ss", name, self.tool_timeout)
             return tool_result(f"Tool '{name}' timed out after {self.tool_timeout}s", is_error=True)
 
         try:
             # The tool has finished: result() returns its answer, or re-raises its exception here
-            answer = future.result()
-        except Exception as e:
+            answer = work.result()
+        except (Exception, asyncio.CancelledError) as e:
+            # CancelledError isn't an Exception. Here it can only come from inside the tool.
             logger.exception("Tool %r failed", name)
-            return tool_result(f"Tool '{name}' failed: {e}", is_error=True)
+            return tool_result(f"Tool '{name}' failed: {str(e) or type(e).__name__}", is_error=True)
         return tool_result(answer)
+
+    def start_tool(self, handler, args) -> asyncio.Future:
+        """Start a tool that already holds a slot, without waiting for it.
+
+        The slot is given back when the tool *really* ends, even long after a timeout.
+        Callbacks run in the order they were added, so adding ours first means the slot is
+        free before the caller sees the result: back-to-back calls never see "busy"."""
+        if inspect.iscoroutinefunction(handler):
+            # `async def` tool: runs on the event loop itself, no thread needed.
+            # It must never block (time.sleep, requests...): that would freeze every client.
+            work = asyncio.create_task(handler(args))
+            work.add_done_callback(lambda _: self.tool_slots.release())
+            return work
+
+        # Normal `def` tool: may block, so it gets a worker thread. The callback goes on the
+        # thread's own future; the asyncio one below counts as "done" as soon as we cancel it.
+        future = self.executor.submit(handler, args)
+        future.add_done_callback(lambda _: self.tool_slots.release())
+        return asyncio.wrap_future(future)

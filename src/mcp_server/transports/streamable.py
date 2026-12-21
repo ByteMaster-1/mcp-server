@@ -86,7 +86,7 @@ async def handle_handshake(request: Request, message):
     request must name it in the Mcp-Session-Id header."""
     if isinstance(message, dict) and message.get("method") == "initialize":
         session = Session()
-        response_dict = dispatcher.handle_request(message, session)
+        response_dict = await dispatcher.handle_request(message, session)
         if response_dict is None or "error" in response_dict:
             # A failed initialize doesn't create a session
             return await reply(response_dict)
@@ -131,8 +131,8 @@ def check_routing_headers(request: Request, message: dict) -> str | None:
 
 
 async def run_dispatcher(message, session: Session, status_from_error: bool = False):
-    # 1. Start the dispatcher in a background thread so a slow tool doesn't block other requests
-    task = asyncio.create_task(asyncio.to_thread(dispatcher.handle_request, message, session))
+    # 1. Run the dispatcher as its own task, so it can outlive the wait below
+    task = asyncio.create_task(dispatcher.handle_request(message, session))
     try:
         # 2. Most requests finish quickly: answer with a normal JSON response
         response_dict = await asyncio.wait_for(asyncio.shield(task), timeout=KEEPALIVE_SECONDS)

@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,20 @@ def test_streamable_bad_input_gets_a_complete_reply(mcp):
         "/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": None}, headers=headers
     )
     assert response.json()["error"]["code"] == -32602  # used to cut the connection mid-body
+
+
+def test_streamable_slow_tool_gets_keepalive_spaces_then_the_result(mcp, monkeypatch):
+    def slow_tool(args):
+        time.sleep(0.3)
+        return "done"
+
+    monkeypatch.setattr(streamable, "KEEPALIVE_SECONDS", 0.05)
+    monkeypatch.setitem(streamable.dispatcher.registered_tools["add"], "handler", slow_tool)
+    headers = {"Mcp-Session-Id": start_session(mcp)}
+    body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "add", "arguments": {"a": 1, "b": 2}}}
+    response = mcp.post("/mcp", json=body, headers=headers)
+    assert response.text.startswith("  ")  # at least two keep-alives
+    assert response.json()["result"]["content"][0]["text"] == "done"
 
 
 def test_streamable_get_is_not_offered(mcp):

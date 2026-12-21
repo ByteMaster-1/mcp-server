@@ -24,7 +24,7 @@ The v1 web transport.
 * Uses FastAPI and `sse_starlette`.
 * Requires two endpoints (`GET /sse` for receiving, `POST /messages` for sending).
 * Manages state via `session_id` mapping to an `asyncio.Queue` plus the session's handshake state.
-* `POST /messages` answers `202 Accepted` immediately; the reply arrives on the SSE stream. Tools run on a worker thread so a slow tool can't freeze other clients.
+* `POST /messages` answers `202 Accepted` immediately; the reply arrives on the SSE stream. A normal `def` tool runs on a worker thread and an `async def` tool on the event loop, so a slow tool can't freeze other clients (an `async def` tool must never block, e.g. with `time.sleep`).
 * Implements a 15-second ping loop to prevent firewall timeouts.
 
 ### 3. Streamable HTTP (`transports/streamable.py`)
