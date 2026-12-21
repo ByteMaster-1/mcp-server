@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     sse_ping_seconds: float = Field(15.0, gt=0, allow_inf_nan=False)  # idle SSE stream: ping this often
     keepalive_seconds: float = Field(15.0, gt=0, allow_inf_nan=False)  # slow Streamable reply: space this often
 
+    # --- Concurrency ---
+    max_concurrent_tools: int = Field(8, ge=1)  # tools running at once, server-wide; more get "busy"
+
 
 settings = Settings()
 
@@ -55,3 +58,4 @@ SSE_PORT = settings.sse_port
 STREAMABLE_PORT = settings.streamable_port
 SSE_PING_SECONDS = settings.sse_ping_seconds
 KEEPALIVE_SECONDS = settings.keepalive_seconds
+MAX_CONCURRENT_TOOLS = settings.max_concurrent_tools

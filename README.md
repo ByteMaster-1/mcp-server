@@ -80,6 +80,7 @@ Values are read once, at startup:
 | `MCP_STREAMABLE_PORT` | `8001` | Port for Streamable HTTP |
 | `MCP_SSE_PING_SECONDS` | `15` | How often an idle SSE stream sends a ping |
 | `MCP_KEEPALIVE_SECONDS` | `15` | How often a slow Streamable response sends a keep-alive space |
+| `MCP_MAX_CONCURRENT_TOOLS` | `8` | Tools that may run at once, server-wide; extra calls get an immediate "Server busy" `isError` result |
 
 A bad value (for example `MCP_TOOL_TIMEOUT=abc`, a timeout of `0`, or a port above `65535`) stops the server at startup with a message naming the setting.
 

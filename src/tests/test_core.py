@@ -1,8 +1,10 @@
+import sys
+import threading
 import time
 
 import pytest
 
-from mcp_server.config import DEFAULT_TOOL_TIMEOUT
+from mcp_server.config import DEFAULT_TOOL_TIMEOUT, MAX_CONCURRENT_TOOLS
 from mcp_server.core import Dispatcher, Session
 from mcp_server.protocol import (
     CLIENT_CAPABILITIES_KEY,
@@ -27,9 +29,9 @@ INITIALIZE = {
 ENVELOPE = {PROTOCOL_VERSION_KEY: "2026-07-28", CLIENT_CAPABILITIES_KEY: {}}
 
 
-def initialized(tool_timeout: float = DEFAULT_TOOL_TIMEOUT):
+def initialized(tool_timeout: float = DEFAULT_TOOL_TIMEOUT, max_concurrent_tools: int = MAX_CONCURRENT_TOOLS):
     """A dispatcher plus a session that has finished the initialize handshake."""
-    dispatch = Dispatcher(tool_timeout=tool_timeout)
+    dispatch = Dispatcher(tool_timeout=tool_timeout, max_concurrent_tools=max_concurrent_tools)
     session = Session()
     dispatch.handle_request(INITIALIZE, session)
     return dispatch, session
@@ -326,3 +328,50 @@ def test_era_is_fixed_by_the_first_request():
     dispatch, session = initialized()
     response = dispatch.handle_request(stateless("tools/list"), session)
     assert response["error"]["code"] == -32600
+
+
+def test_busy_when_all_tool_slots_are_taken():
+    dispatch, session = initialized(tool_timeout=0.1, max_concurrent_tools=1)
+    release = threading.Event()
+
+    def stuck_tool(args):
+        release.wait(5)  # stays "running" until the test says so (5s is only a safety net)
+        return "done"
+
+    dispatch.registered_tools["add"]["handler"] = stuck_tool
+
+    # 1. Times out, but its thread is still running, so it still holds the only slot
+    first = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}, request_id=1), session)
+    assert "timed out" in first["result"]["content"][0]["text"]
+
+    # 2. Rejected straight away: the timeout did not free the slot
+    second = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}, request_id=2), session)
+    assert second["result"]["isError"] is True
+    assert "busy" in second["result"]["content"][0]["text"]
+
+    # 3. Let the stuck tool finish; its slot comes back (wait up to 1s for that thread)
+    release.set()
+    assert dispatch.tool_slots.acquire(timeout=1)
+    dispatch.tool_slots.release()
+
+    third = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}, request_id=3), session)
+    assert third["result"]["isError"] is False
+    assert third["result"]["content"][0]["text"] == "done"
+
+
+@pytest.fixture
+def fast_thread_switching():
+    """Make Python switch threads far more often, so rare thread races show up in a test."""
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    yield
+    sys.setswitchinterval(old)
+
+
+def test_back_to_back_calls_never_see_busy(fast_thread_switching):
+    """A finished call must free its slot before its result is returned. (Releasing in
+    add_done_callback fails this: callbacks run *after* the waiting caller is woken.)"""
+    dispatch, session = initialized(max_concurrent_tools=1)
+    for request_id in range(2000):
+        response = dispatch.handle_request(call_tool("add", {"a": 1, "b": 2}, request_id=request_id), session)
+        assert response["result"]["isError"] is False, response

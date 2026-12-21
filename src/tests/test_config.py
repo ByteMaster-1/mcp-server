@@ -23,6 +23,7 @@ def test_defaults_without_env_or_file():
     assert s.host == "127.0.0.1"
     assert (s.sse_port, s.streamable_port) == (8000, 8001)
     assert (s.sse_ping_seconds, s.keepalive_seconds) == (15.0, 15.0)
+    assert s.max_concurrent_tools == 8
 
 
 def test_environment_variable_overrides_default(monkeypatch):
@@ -65,6 +66,8 @@ def test_missing_env_file_is_fine(tmp_path):
         ("MCP_SSE_PORT", "65536"),
         ("MCP_STREAMABLE_PORT", "80.5"),
         ("MCP_KEEPALIVE_SECONDS", "-1"),
+        ("MCP_MAX_CONCURRENT_TOOLS", "0"),
+        ("MCP_MAX_CONCURRENT_TOOLS", "2.5"),
     ],
 )
 def test_bad_values_are_rejected(monkeypatch, name, raw):

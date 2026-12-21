@@ -1,9 +1,10 @@
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 
 from pydantic import ValidationError
 
-from .config import DEFAULT_TOOL_TIMEOUT, SERVER_INFO
+from .config import DEFAULT_TOOL_TIMEOUT, MAX_CONCURRENT_TOOLS, SERVER_INFO
 from .protocol import (
     CLIENT_CAPABILITIES_KEY,
     HANDSHAKE,
@@ -98,13 +99,22 @@ class Dispatcher:
     It takes a JSON message plus that connection's Session, and returns the
     JSON response (or None when no response should be sent)."""
 
-    def __init__(self, tool_timeout: float = DEFAULT_TOOL_TIMEOUT):
+    def __init__(
+        self,
+        tool_timeout: float = DEFAULT_TOOL_TIMEOUT,
+        max_concurrent_tools: int = MAX_CONCURRENT_TOOLS,
+    ):
         # Each Dispatcher gets its own copy, so changing one never affects another
         self.registered_tools = build_tools()
         self.tool_timeout = tool_timeout
+        self.max_concurrent_tools = max_concurrent_tools
+        # One slot per tool that is *really* running, timed-out ones included.
+        # Bounded: releasing more slots than we acquired raises instead of silently growing the limit.
+        self.tool_slots = threading.BoundedSemaphore(max_concurrent_tools)
         # Tools run on these worker threads so we can stop *waiting* for a slow one.
         # (A Python thread can't be killed: a timed-out tool keeps running until it ends.)
-        self.executor = ThreadPoolExecutor(thread_name_prefix="tool")
+        # As many threads as slots, so an accepted call never queues inside the pool.
+        self.executor = ThreadPoolExecutor(max_workers=max_concurrent_tools, thread_name_prefix="tool")
 
     def handle_request(self, message, session: Session) -> dict | None:
         if not isinstance(message, dict):
@@ -276,12 +286,37 @@ class Dispatcher:
             )
             return tool_result(f"Invalid arguments for '{name}': {problems}", is_error=True)
 
-        future = self.executor.submit(tool["handler"], args)
+        # Take a slot without waiting. If none is free, say so now rather than queue the call
+        # where the client can't see it (and where its timeout wouldn't even have started).
+        if not self.tool_slots.acquire(blocking=False):
+            logger.warning("Tool %r rejected: %s tools already running", name, self.max_concurrent_tools)
+            return tool_result(
+                f"Server busy: {self.max_concurrent_tools} tools already running. Try again shortly.",
+                is_error=True,
+            )
+
+        def run_and_release():
+            # The slot is given back on the worker thread, when the tool *really* ends,
+            # even long after a timeout. Releasing here (not in add_done_callback) means it
+            # is free before the caller sees the result, so back-to-back calls never see "busy".
+            try:
+                return tool["handler"](args)
+            finally:
+                self.tool_slots.release()
+
+        try:
+            future = self.executor.submit(run_and_release)
+        except Exception:
+            self.tool_slots.release()  # never started, so run_and_release can't release it
+            raise
         # wait() only waits; it never raises the tool's own errors. That keeps "too slow"
         # apart from "the tool raised TimeoutError itself" (that's a normal failure below).
         done, _ = wait([future], timeout=self.tool_timeout)
         if not done:
-            future.cancel()  # only helps if it hadn't started yet; a running tool can't be stopped
+            # cancel() only succeeds if the tool never started (a running one can't be stopped).
+            # Then run_and_release never runs either, so the slot is ours to give back.
+            if future.cancel():
+                self.tool_slots.release()
             logger.warning("Tool %r timed out after %ss", name, self.tool_timeout)
             return tool_result(f"Tool '{name}' timed out after {self.tool_timeout}s", is_error=True)
 
